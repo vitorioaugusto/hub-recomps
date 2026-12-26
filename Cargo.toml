@@ -1,6 +1,6 @@
 [package]
-name = "hub-gta6"
-version = "1.2.0"
+name = "hub-recomps"
+version = "1.2.1"
 edition = "2024"
 
 [dependencies]

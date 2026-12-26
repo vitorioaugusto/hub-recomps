@@ -9,7 +9,7 @@ if ($Ferramentas) {
 cargo build --release --manifest-path "$PSScriptRoot\Cargo.toml" --color never
 if ($LASTEXITCODE) { throw 'não compilou' }
 $alvo = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { "$PSScriptRoot\target" }
-$exe = "$alvo\release\hub-gta6.exe"
+$exe = "$alvo\release\hub-recomps.exe"
 
 Add-Type -AssemblyName System.Drawing
 Add-Type -Namespace Hub -Name Rec -MemberDefinition @'

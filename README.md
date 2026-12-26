@@ -1,6 +1,6 @@
-# Hub GTA 6
+# Hub de Recomps
 
-Uma roda, no estilo da roda de armas do GTA V, para abrir os seus recomps do GTA 6 no PC e levar o save de um para o outro.
+Uma roda de seleção para abrir os seus recomps no PC e levar o save de um para o outro.
 
 > **🤖 Este projeto é 100% vibe codado.** Todo o código foi escrito por IA (Claude), a partir de ideias e pedidos em conversa. Nenhuma pessoa revisou o código linha por linha. Use por sua conta e guarde uma cópia dos seus saves.
 
@@ -15,8 +15,8 @@ Uma roda, no estilo da roda de armas do GTA V, para abrir os seus recomps do GTA
 
 ## Como usar
 
-1. Baixe o `Hub-GTA-6.zip` em **Releases** e extraia numa pasta sua, como Documentos.
-2. Abra o `Hub GTA 6.exe`. Na primeira vez, um tutorial curto mostra como adicionar o primeiro projeto.
+1. Baixe o `Hub-de-Recomps.zip` em **Releases** e extraia numa pasta sua, como Documentos.
+2. Abra o `Hub de Recomps.exe`. Na primeira vez, um tutorial curto mostra como adicionar o primeiro projeto.
 3. Se o projeto for novo, abra o jogo por ele uma vez antes, para a pasta de saves existir.
 
 O programa não é assinado, então o Windows pode mostrar um aviso na primeira abertura. Se preferir, compile você mesmo.
@@ -37,17 +37,17 @@ Precisa do [Rust](https://rustup.rs) e do PowerShell 7:
 pwsh montar.ps1
 ```
 
-O programa sai em `target\release\hub-gta6.exe`. Para os testes, `cargo test`.
+O programa sai em `target\release\hub-recomps.exe`. Para os testes, `cargo test`.
 
 ## English
 
-A radial launcher for GTA 6 recomp projects on Windows. It opens each project's launcher, shows which one has the newest save, and copies saves between them, always backing up the destination first. The interface is in Portuguese.
+A radial launcher for recomp projects on Windows. It opens each project's launcher, shows which one has the newest save, and copies saves between them, always backing up the destination first. The interface is in Portuguese.
 
 **This project is 100% vibe coded:** all of the code was written by AI (Claude) from ideas and requests in conversation, with no line-by-line human review. Use it at your own risk and keep a copy of your saves.
 
 ## Aviso
 
-Projeto de fã, sem ligação com a Rockstar Games, a Take-Two ou os projetos que ele abre. Os nomes e ícones são dos seus donos. Não inclui nenhum arquivo do jogo.
+Projeto de fã, sem ligação com os donos dos jogos ou com os projetos que ele abre. Os nomes e ícones são dos seus donos. Não inclui nenhum arquivo do jogo.
 
 ## Licença
 

@@ -1,4 +1,4 @@
-Bibliotecas usadas pelo Hub GTA 6 e suas licenças.
+Bibliotecas usadas pelo Hub de Recomps e suas licenças.
 
 ===== ab_glyph-0.2.33 =====
 Apache License
