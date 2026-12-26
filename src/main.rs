@@ -1,4 +1,4 @@
-//! Hub GTA 6: uma roda para escolher qual projeto abrir e levar o save de um para o outro.
+//! Hub de Recomps: uma roda para escolher qual projeto abrir e levar o save de um para o outro.
 #![windows_subsystem = "windows"]
 
 mod desenho;
@@ -117,7 +117,7 @@ fn icone(exe: &Path, lado: i32) -> Option<Pixmap> {
 }
 
 fn avisar(texto: &str) {
-    unsafe { MessageBoxW(null_mut(), largo(texto).as_ptr(), largo("Hub GTA 6").as_ptr(), MB_ICONWARNING) };
+    unsafe { MessageBoxW(null_mut(), largo(texto).as_ptr(), largo("Hub de Recomps").as_ptr(), MB_ICONWARNING) };
 }
 
 impl App {
@@ -168,7 +168,7 @@ impl App {
                 r.p.dados = Some(d);
                 r.recado.clear();
             }
-            None => r.recado = "Não achei saves do GTA 6 nessa pasta".into(),
+            None => r.recado = "Não achei saves do jogo nessa pasta".into(),
         }
         self.mexer(janela);
     }
@@ -578,7 +578,7 @@ unsafe fn lancar(janela: HWND, i: usize) {
 fn main() {
     unsafe {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-        let classe = largo("HubGta6Roda");
+        let classe = largo("HubDeRecompsRoda");
         let aberta = FindWindowW(classe.as_ptr(), null());
         if !aberta.is_null() {
             SetForegroundWindow(aberta);
@@ -611,7 +611,7 @@ fn main() {
         cls.hIcon = LoadIconW(modulo, 1 as _);
         RegisterClassW(&cls);
         let (x, y) = ((area.left + area.right - lado) / 2, (area.top + area.bottom - lado) / 2);
-        let titulo = largo("Hub GTA 6");
+        let titulo = largo("Hub de Recomps");
         let estilo = WS_EX_LAYERED | WS_EX_APPWINDOW;
         let janela =
             CreateWindowExW(estilo, classe.as_ptr(), titulo.as_ptr(), WS_POPUP, x, y, lado, lado, null_mut(), null_mut(), modulo, null());

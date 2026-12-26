@@ -38,7 +38,7 @@ pub enum Estado {
 
 /// As páginas do tutorial: título, texto e o botão que segue adiante.
 const PAGINAS: [(&str, &str, &str); 3] = [
-    ("Bem-vindo ao Hub GTA 6", "Todos os seus recomps numa roda só: aponte para um e clique para abrir.", "Começar"),
+    ("Bem-vindo ao Hub de Recomps", "Todos os seus recomps numa roda só: aponte para um e clique para abrir.", "Começar"),
     ("Leve o save junto", "A roda mostra quem tem o save mais recente e copia de um para o outro. O antigo sempre vai para o backup.", "Próximo"),
     ("Adicione o primeiro", "Escolha o .exe que abre o recomp, ou arraste ele para cá. O hub procura a pasta de saves sozinho.", "Escolher o .exe"),
 ];
@@ -609,7 +609,7 @@ mod testes {
             ("18-tutorial", Estado::Tutorial(2), Alvo::Botao(0), 1.0, &[]),
             ("12-lista", Estado::Lista(5), Alvo::Fatia(3), 1.0, &saves),
             ("13-editar", ed(Some(1), 1, ""), Alvo::Botao(3), 1.0, &saves),
-            ("14-novo", ed(None, 4, "Não achei saves do GTA 6 nessa pasta"), Alvo::Nada, 1.0, &saves),
+            ("14-novo", ed(None, 4, "Não achei saves do jogo nessa pasta"), Alvo::Nada, 1.0, &saves),
             ("15-oito", Estado::Lista(8), Alvo::Nada, 1.0, &saves),
             ("1-abrindo", Estado::Abrir, Alvo::Nada, 0.4, &saves),
             ("2-parada", Estado::Abrir, Alvo::Nada, 1.0, &saves),

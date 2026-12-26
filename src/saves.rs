@@ -16,7 +16,7 @@ pub const PASTAS: [&str; 2] = ["saves", "storage"];
 
 /// Quantos cabem na roda.
 pub const MAXIMO: usize = 8;
-/// O código do GTA 6, que dá nome à pasta de dados em todos os projetos.
+/// O código do jogo, que dá nome à pasta de dados em todos os projetos.
 const TITULO: &str = "7952987A";
 
 #[derive(Clone, Debug, PartialEq)]
@@ -78,7 +78,7 @@ fn expandir(texto: &str) -> String {
 
 /// Grava a lista no `hub.ini`, inteira ou nada.
 pub fn gravar(pasta: &Path, lista: &[Projeto]) -> io::Result<()> {
-    let mut t = String::from("; Lista do Hub GTA 6. Dá para mudar tudo pelo botão \"Editar lista\" do próprio hub.\n");
+    let mut t = String::from("; Lista do Hub de Recomps. Dá para mudar tudo pelo botão \"Editar lista\" do próprio hub.\n");
     for p in lista {
         let dados = p.dados.as_ref().map(|d| d.display().to_string()).unwrap_or_default();
         t += &format!("\n[{}]\nabrir = {}\nsaves = {dados}\njogo = {}\n", p.nome, p.exe.display(), p.processos.join(", "));
