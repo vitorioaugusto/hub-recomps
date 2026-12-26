@@ -1,0 +1,54 @@
+# Hub GTA 6
+
+Uma roda, no estilo da roda de armas do GTA V, para abrir os seus recomps do GTA 6 no PC e levar o save de um para o outro.
+
+> **🤖 Este projeto é 100% vibe codado.** Todo o código foi escrito por IA (Claude), a partir de ideias e pedidos em conversa. Nenhuma pessoa revisou o código linha por linha. Use por sua conta e guarde uma cópia dos seus saves.
+
+![A roda com cinco projetos](docs/roda.png)
+
+## O que faz
+
+- **Abre o launcher** do projeto em que você clicar e se fecha.
+- **Mostra quem tem o save mais recente**, pela data do arquivo.
+- **Copia o save** de um projeto para outro. Antes, guarda o save do destino em `backups` e confere todos os arquivos. Se um dos dois jogos estiver aberto, não copia.
+- **Adiciona projetos** pelo próprio app: escolha o `.exe` e ele procura a pasta de saves. Cabem até 8.
+
+## Como usar
+
+1. Baixe o `Hub-GTA-6.zip` em **Releases** e extraia numa pasta sua, como Documentos.
+2. Abra o `Hub GTA 6.exe`. Na primeira vez, um tutorial curto mostra como adicionar o primeiro projeto.
+3. Se o projeto for novo, abra o jogo por ele uma vez antes, para a pasta de saves existir.
+
+O programa não é assinado, então o Windows pode mostrar um aviso na primeira abertura. Se preferir, compile você mesmo.
+
+Teclado: setas escolhem, Enter confirma, Esc volta e C começa uma cópia.
+
+A lista fica no `hub.ini` e os backups na pasta `backups`, os dois ao lado do programa. O hub não usa a internet.
+
+## Requisitos
+
+Windows 10 ou 11, de 64 bits. Os projetos e o jogo não vêm junto.
+
+## Compilar
+
+Precisa do [Rust](https://rustup.rs) e do PowerShell 7:
+
+```powershell
+pwsh montar.ps1
+```
+
+O programa sai em `target\release\hub-gta6.exe`. Para os testes, `cargo test`.
+
+## English
+
+A radial launcher for GTA 6 recomp projects on Windows. It opens each project's launcher, shows which one has the newest save, and copies saves between them, always backing up the destination first. The interface is in Portuguese.
+
+**This project is 100% vibe coded:** all of the code was written by AI (Claude) from ideas and requests in conversation, with no line-by-line human review. Use it at your own risk and keep a copy of your saves.
+
+## Aviso
+
+Projeto de fã, sem ligação com a Rockstar Games, a Take-Two ou os projetos que ele abre. Os nomes e ícones são dos seus donos. Não inclui nenhum arquivo do jogo.
+
+## Licença
+
+[MIT](LICENSE)
