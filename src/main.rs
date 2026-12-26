@@ -1,0 +1,660 @@
+//! Hub GTA 6: uma roda para escolher qual projeto abrir e levar o save de um para o outro.
+#![windows_subsystem = "windows"]
+
+mod desenho;
+mod escolher;
+mod saves;
+
+use std::cell::RefCell;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::path::{Path, PathBuf};
+use std::ptr::{null, null_mut};
+use std::sync::mpsc::{Receiver, channel};
+use std::time::Instant;
+
+use ab_glyph::FontVec;
+use tiny_skia::{IntSize, Pixmap};
+use windows_sys::Win32::Foundation::*;
+use windows_sys::Win32::Graphics::Gdi::*;
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::UI::Controls::WM_MOUSELEAVE;
+use windows_sys::Win32::UI::HiDpi::*;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
+use windows_sys::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, SHDefExtractIconW, ShellExecuteW};
+use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+use desenho::{Alvo, Cena, Estado, Fontes, ICONE, LADO, Rascunho};
+use saves::{Projeto, Save};
+
+const RELOGIO: usize = 1;
+const ABRE_MS: f32 = 420.0;
+
+struct App {
+    projetos: Vec<Projeto>,
+    saves: Vec<Option<Save>>,
+    icones: Vec<Option<Pixmap>>,
+    realce: Vec<f32>,
+    estado: Estado,
+    alvo: Alvo,
+    fontes: Fontes,
+    pasta: PathBuf,
+    escala: f32,
+    comeco: Instant,
+    anima: bool,
+    andando: bool,
+    passo: Instant,
+    seguindo: bool,
+    copia: Option<Receiver<Result<usize, String>>>,
+    quadro: Pixmap,
+    dc: HDC,
+    bits: *mut u8,
+}
+
+thread_local!(static APP: RefCell<Option<App>> = const { RefCell::new(None) });
+
+/// O que fazer depois de soltar o `App`: estas chamadas do Windows voltam para a nossa janela.
+enum Depois {
+    Nada,
+    Fechar,
+    Lancar(usize),
+    PedirExe,
+    PedirPasta,
+}
+
+fn largo(t: impl AsRef<std::ffi::OsStr>) -> Vec<u16> {
+    t.as_ref().encode_wide().chain([0]).collect()
+}
+
+fn fontes() -> Option<Fontes> {
+    let pasta = PathBuf::from(std::env::var_os("SystemRoot").unwrap_or("C:\\Windows".into())).join("Fonts");
+    let le = |nomes: [&str; 2]| nomes.iter().find_map(|n| FontVec::try_from_vec(std::fs::read(pasta.join(n)).ok()?).ok());
+    Some(Fontes { normal: le(["segoeui.ttf", "arial.ttf"])?, forte: le(["seguisb.ttf", "arialbd.ttf"])? })
+}
+
+/// Uma imagem de 32 bits do Windows, de cima para baixo. Quem chama apaga a imagem e o `HDC`.
+unsafe fn imagem(lado: i32) -> Option<(HDC, HBITMAP, *mut u8)> {
+    unsafe {
+        let dc = CreateCompatibleDC(null_mut());
+        let mut info: BITMAPINFO = std::mem::zeroed();
+        info.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
+        info.bmiHeader.biWidth = lado;
+        info.bmiHeader.biHeight = -lado;
+        info.bmiHeader.biPlanes = 1;
+        info.bmiHeader.biBitCount = 32;
+        let mut bits = null_mut();
+        let bmp = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+        if bmp.is_null() {
+            DeleteDC(dc);
+            return None;
+        }
+        SelectObject(dc, bmp);
+        Some((dc, bmp, bits.cast()))
+    }
+}
+
+/// O ícone do programa, no tamanho pedido.
+fn icone(exe: &Path, lado: i32) -> Option<Pixmap> {
+    unsafe {
+        let mut ic = null_mut();
+        if SHDefExtractIconW(largo(exe).as_ptr(), 0, 0, &mut ic, null_mut(), lado as u32) != 0 || ic.is_null() {
+            return None;
+        }
+        let feito = imagem(lado).map(|(dc, bmp, bits)| {
+            DrawIconEx(dc, 0, 0, ic, lado, lado, 0, null_mut(), DI_NORMAL);
+            GdiFlush();
+            let mut d = std::slice::from_raw_parts(bits, (lado * lado * 4) as usize).to_vec();
+            DeleteDC(dc);
+            DeleteObject(bmp);
+            for p in d.chunks_exact_mut(4) {
+                p.swap(0, 2);
+                p[3] = p[3].max(p[0]).max(p[1]).max(p[2]);
+            }
+            d
+        });
+        DestroyIcon(ic);
+        Pixmap::from_vec(feito?, IntSize::from_wh(lado as u32, lado as u32)?)
+    }
+}
+
+fn avisar(texto: &str) {
+    unsafe { MessageBoxW(null_mut(), largo(texto).as_ptr(), largo("Hub GTA 6").as_ptr(), MB_ICONWARNING) };
+}
+
+impl App {
+    fn ler_saves(&mut self) {
+        self.saves = self.projetos.iter().map(|p| p.dados.as_deref().and_then(saves::mais_novo)).collect();
+    }
+
+    /// Relê o que depende da lista de projetos e abre a roda de novo.
+    fn remontar(&mut self) {
+        let tam = ((ICONE + 8.0) * self.escala).round() as i32;
+        self.icones = self.projetos.iter().map(|p| icone(&p.exe, tam)).collect();
+        self.realce = vec![0.0; self.projetos.len()];
+        self.ler_saves();
+        self.comeco = Instant::now();
+    }
+
+    fn lista(&self) -> Estado {
+        Estado::Lista(self.projetos.len())
+    }
+
+    fn editar(&mut self, janela: HWND, lugar: Option<usize>, p: Projeto) {
+        let save = p.dados.as_deref().and_then(saves::mais_novo);
+        self.ir(janela, Estado::Editar(Box::new(Rascunho { lugar, p, save, recado: String::new() })));
+    }
+
+    /// Um programa escolhido ou arrastado: troca o do projeto em edição ou começa um novo.
+    fn recebe_exe(&mut self, janela: HWND, exe: PathBuf) {
+        if !exe.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe")) {
+            self.aviso("Isso não é um .exe", "Escolha o programa que abre o jogo, com final .exe.".into(), false);
+        } else if let Estado::Editar(r) = &mut self.estado {
+            r.p.processos = saves::jogos_de(&exe);
+            r.p.exe = exe;
+            r.recado.clear();
+        } else if self.projetos.len() >= saves::MAXIMO {
+            self.aviso("A roda está cheia", "Cabem 8 projetos. Tire um da lista para pôr outro.".into(), false);
+        } else {
+            let p = saves::projeto_de(&exe, &self.projetos);
+            self.editar(janela, None, p);
+        }
+        self.mexer(janela);
+    }
+
+    fn recebe_pasta(&mut self, janela: HWND, pasta: PathBuf) {
+        let Estado::Editar(r) = &mut self.estado else { return };
+        match saves::dados_de(&pasta) {
+            Some(d) => {
+                r.save = saves::mais_novo(&d);
+                r.p.dados = Some(d);
+                r.recado.clear();
+            }
+            None => r.recado = "Não achei saves do GTA 6 nessa pasta".into(),
+        }
+        self.mexer(janela);
+    }
+
+    fn salvar(&mut self, janela: HWND, mut r: Rascunho) {
+        r.p.nome = r.p.nome.trim().to_owned();
+        let outro = |(j, o): (usize, &Projeto)| Some(j) != r.lugar && o.dados.is_some() && o.dados == r.p.dados;
+        if r.p.nome.is_empty() {
+            r.recado = "Escreva um nome".into();
+        } else if let Some(j) = self.projetos.iter().enumerate().position(outro) {
+            r.recado = format!("O {} já usa essa pasta de saves", self.projetos[j].nome);
+        } else {
+            let mut nova = self.projetos.clone();
+            match r.lugar {
+                Some(i) => nova[i] = r.p.clone(),
+                None => nova.push(r.p.clone()),
+            }
+            match saves::gravar(&self.pasta, &nova) {
+                Ok(()) => {
+                    self.projetos = nova;
+                    self.remontar();
+                    return self.ir(janela, Estado::Abrir);
+                }
+                Err(e) => r.recado = format!("Não gravei: {e}"),
+            }
+        }
+        self.ir(janela, Estado::Editar(Box::new(r)));
+    }
+
+    fn tirar(&mut self, janela: HWND, i: usize) {
+        let mut nova = self.projetos.clone();
+        let p = nova.remove(i);
+        match saves::gravar(&self.pasta, &nova) {
+            Ok(()) => {
+                self.projetos = nova;
+                self.remontar();
+                self.aviso("Saiu da lista", format!("O {} não aparece mais na roda. Nada dele foi apagado do PC.", p.nome), true);
+            }
+            Err(e) => self.aviso("Não gravei a lista", e.to_string(), false),
+        }
+        self.mexer(janela);
+    }
+
+    /// Letras digitadas entram no nome do projeto em edição.
+    fn letra(&mut self, janela: HWND, c: u32) {
+        let Estado::Editar(r) = &mut self.estado else { return };
+        match char::from_u32(c) {
+            Some('\u{8}') => drop(r.p.nome.pop()),
+            Some(c) if !c.is_control() && !"[]".contains(c) && r.p.nome.chars().count() < 24 => r.p.nome.push(c),
+            _ => return,
+        }
+        r.recado.clear();
+        self.mexer(janela);
+    }
+
+    fn abertura(&self) -> f32 {
+        if self.anima { (self.comeco.elapsed().as_secs_f32() * 1000.0 / ABRE_MS).min(1.0) } else { 1.0 }
+    }
+
+    fn pintar(&mut self, janela: HWND) {
+        let cena = Cena {
+            projetos: &self.projetos,
+            saves: &self.saves,
+            icones: &self.icones,
+            realce: &self.realce,
+            estado: &self.estado,
+            alvo: self.alvo,
+            abertura: self.abertura(),
+        };
+        desenho::desenhar(&mut self.quadro, &self.fontes, self.escala, &cena);
+        let origem = self.quadro.data();
+        unsafe {
+            GdiFlush();
+            let destino = std::slice::from_raw_parts_mut(self.bits, origem.len());
+            for (d, o) in destino.chunks_exact_mut(4).zip(origem.chunks_exact(4)) {
+                d.copy_from_slice(&[o[2], o[1], o[0], o[3]]);
+            }
+            let tam = SIZE { cx: self.quadro.width() as i32, cy: self.quadro.height() as i32 };
+            let zero = POINT { x: 0, y: 0 };
+            let mistura = BLENDFUNCTION {
+                BlendOp: AC_SRC_OVER as u8,
+                BlendFlags: 0,
+                SourceConstantAlpha: 255,
+                AlphaFormat: AC_SRC_ALPHA as u8,
+            };
+            UpdateLayeredWindow(janela, null_mut(), null(), &tam, self.dc, &zero, 0, &mistura, ULW_ALPHA);
+        }
+    }
+
+    /// Liga o relógio; ele para sozinho quando nada mais se move.
+    fn mexer(&mut self, janela: HWND) {
+        if !self.andando {
+            self.andando = true;
+            self.passo = Instant::now();
+            unsafe { SetTimer(janela, RELOGIO, 10, None) };
+        }
+    }
+
+    fn relogio(&mut self, janela: HWND) {
+        let dt = self.passo.elapsed().as_secs_f32();
+        self.passo = Instant::now();
+        if let Some(fim) = self.copia.as_ref().and_then(|c| c.try_recv().ok()) {
+            self.copia = None;
+            self.terminou(fim);
+        }
+        let mut parado = self.abertura() >= 1.0 && self.copia.is_none();
+        for (i, r) in self.realce.iter_mut().enumerate() {
+            let meta = if self.alvo == Alvo::Fatia(i) { 1.0 } else { 0.0 };
+            if *r != meta {
+                let novo = if self.anima { *r + (meta - *r) * (1.0 - (-dt * 18.0).exp()) } else { meta };
+                *r = if (novo - meta).abs() < 0.01 { meta } else { novo };
+                parado &= *r == meta;
+            }
+        }
+        self.pintar(janela);
+        if parado {
+            self.andando = false;
+            unsafe { KillTimer(janela, RELOGIO) };
+        }
+    }
+
+    fn apontar(&mut self, janela: HWND, alvo: Alvo) {
+        if self.alvo != alvo {
+            self.alvo = alvo;
+            self.mexer(janela);
+        }
+    }
+
+    fn ir(&mut self, janela: HWND, estado: Estado) {
+        // Sem nenhum projeto não há o que abrir nem editar: volta para a página de adicionar.
+        let vazia = self.projetos.is_empty() && matches!(estado, Estado::Abrir | Estado::Lista(_));
+        self.estado = if vazia { Estado::Tutorial(2) } else { estado };
+        self.alvo = Alvo::Nada;
+        self.mexer(janela);
+    }
+
+    fn aviso(&mut self, titulo: &str, texto: String, bom: bool) {
+        self.estado = Estado::Aviso { titulo: titulo.into(), texto, bom };
+        self.alvo = Alvo::Nada;
+    }
+
+    fn clicar(&mut self, janela: HWND, alvo: Alvo) -> Depois {
+        match (self.estado.clone(), alvo) {
+            (Estado::Abrir, Alvo::Fatia(i)) => {
+                let outro = (0..self.projetos.len())
+                    .filter(|j| *j != i)
+                    .find_map(|j| Some((j, saves::aberto(&self.projetos[j].processos)?)));
+                if let Some((j, exe)) = outro {
+                    let nome = &self.projetos[j].nome;
+                    let texto = format!("O {nome} ainda está aberto ({exe}). Dois ao mesmo tempo não cabem na memória.");
+                    self.aviso("Feche o outro primeiro", texto, false);
+                } else if !self.projetos[i].exe.is_file() {
+                    let texto = format!("Não achei {}. Se mudou de pasta, use Editar lista.", self.projetos[i].exe.display());
+                    self.aviso("Programa não encontrado", texto, false);
+                } else {
+                    return Depois::Lancar(i);
+                }
+                self.mexer(janela);
+            }
+            (Estado::Abrir, Alvo::Botao(0)) => {
+                self.ler_saves();
+                self.ir(janela, Estado::De);
+            }
+            (Estado::Abrir, Alvo::Botao(1)) => return Depois::Fechar,
+            (Estado::Abrir, Alvo::Botao(_)) => {
+                let lista = self.lista();
+                self.ir(janela, lista);
+            }
+            (Estado::Tutorial(2), Alvo::Botao(0)) => return Depois::PedirExe,
+            (Estado::Tutorial(i), Alvo::Botao(0)) => self.ir(janela, Estado::Tutorial(i + 1)),
+            (Estado::Tutorial(_), Alvo::Botao(_)) => return self.voltar(janela),
+            (Estado::Lista(_), Alvo::Fatia(i)) => {
+                let p = self.projetos[i].clone();
+                self.editar(janela, Some(i), p);
+            }
+            (Estado::Lista(_), Alvo::Botao(1)) => return Depois::PedirExe,
+            (Estado::Editar(r), Alvo::Botao(b)) => match (b, r.lugar) {
+                (0, _) => self.salvar(janela, *r),
+                (2, _) => return Depois::PedirExe,
+                (3, _) => return Depois::PedirPasta,
+                (4, Some(i)) => self.tirar(janela, i),
+                _ => {
+                    let lista = self.lista();
+                    self.ir(janela, lista);
+                }
+            },
+            (Estado::De, Alvo::Fatia(i)) => self.ir(janela, Estado::Para(i)),
+            (Estado::Para(de), Alvo::Fatia(i)) => self.ir(janela, Estado::Confirmar(de, i)),
+            (Estado::Confirmar(de, para), Alvo::Botao(0)) => {
+                self.copiar(de, para);
+                self.mexer(janela);
+            }
+            (Estado::Copiando(..), _) => {}
+            (_, Alvo::Botao(_)) => self.ir(janela, Estado::Abrir),
+            _ => {}
+        }
+        Depois::Nada
+    }
+
+    fn copiar(&mut self, de: usize, para: usize) {
+        for i in [de, para] {
+            if let Some(exe) = saves::aberto(&self.projetos[i].processos) {
+                let texto = format!("O {} está aberto ({exe}). Copiar agora poderia estragar o save.", self.projetos[i].nome);
+                return self.aviso("Feche o jogo primeiro", texto, false);
+            }
+        }
+        let (Some(a), Some(b)) = (self.projetos[de].dados.clone(), self.projetos[para].dados.clone()) else { return };
+        let backup = self.pasta.join("backups").join(format!("{} {}", saves::carimbo(), self.projetos[para].nome));
+        let (manda, recebe) = channel();
+        std::thread::spawn(move || manda.send(saves::transferir(&a, &b, &backup)));
+        self.copia = Some(recebe);
+        self.estado = Estado::Copiando(de, para);
+        self.alvo = Alvo::Nada;
+    }
+
+    fn terminou(&mut self, fim: Result<usize, String>) {
+        let Estado::Copiando(_, para) = self.estado else { return };
+        self.ler_saves();
+        match fim {
+            Ok(_) => {
+                let hora = self.saves[para].as_ref().map(|s| saves::quando(s.hora)).unwrap_or_default();
+                let nome = &self.projetos[para].nome;
+                let texto = format!("O {nome} agora tem o save de {hora}. O antigo dele está em backups, na pasta do hub.");
+                self.aviso("Save copiado", texto, true);
+            }
+            Err(e) => self.aviso("Não copiei", e, false),
+        }
+    }
+
+    fn voltar(&mut self, janela: HWND) -> Depois {
+        match self.estado {
+            Estado::Abrir | Estado::Tutorial(0) => return Depois::Fechar,
+            Estado::Tutorial(i) => self.ir(janela, Estado::Tutorial(i - 1)),
+            Estado::Copiando(..) => {}
+            Estado::Para(_) => self.ir(janela, Estado::De),
+            Estado::Confirmar(de, _) => self.ir(janela, Estado::Para(de)),
+            Estado::Editar(_) => {
+                let lista = self.lista();
+                self.ir(janela, lista);
+            }
+            _ => self.ir(janela, Estado::Abrir),
+        }
+        Depois::Nada
+    }
+
+    fn tecla(&mut self, janela: HWND, tecla: u16) -> Depois {
+        let n = self.projetos.len();
+        match tecla {
+            VK_ESCAPE => return self.voltar(janela),
+            VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN if n > 0 => {
+                let frente = matches!(tecla, VK_RIGHT | VK_DOWN);
+                let mut i = if let Alvo::Fatia(i) = self.alvo { i } else if frente { n - 1 } else { 1 % n };
+                for _ in 0..n {
+                    i = (i + if frente { 1 } else { n - 1 }) % n;
+                    if desenho::vale(i, &self.projetos, &self.saves, &self.estado) {
+                        self.apontar(janela, Alvo::Fatia(i));
+                        break;
+                    }
+                }
+            }
+            VK_SPACE if matches!(self.estado, Estado::Editar(_)) => {}
+            VK_RETURN | VK_SPACE => {
+                let alvo = match (&self.estado, self.alvo) {
+                    (Estado::Confirmar(..) | Estado::Aviso { .. } | Estado::Editar(_) | Estado::Tutorial(_), Alvo::Nada) => Alvo::Botao(0),
+                    (_, a) => a,
+                };
+                return self.clicar(janela, alvo);
+            }
+            0x43 if self.estado == Estado::Abrir => return self.clicar(janela, Alvo::Botao(0)),
+            _ => {}
+        }
+        Depois::Nada
+    }
+
+    fn ponto(&self, l: LPARAM) -> Alvo {
+        let (x, y) = (l as i16 as f32 / self.escala, (l >> 16) as i16 as f32 / self.escala);
+        desenho::alvo(x, y, &self.projetos, &self.saves, &self.estado)
+    }
+}
+
+unsafe extern "system" fn janela_proc(janela: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    let feito = APP.with(|a| {
+        let mut a = a.try_borrow_mut().ok()?;
+        let a = a.as_mut()?;
+        Some(match msg {
+            WM_TIMER => {
+                a.relogio(janela);
+                Depois::Nada
+            }
+            WM_MOUSEMOVE => {
+                if !a.seguindo {
+                    let mut t = TRACKMOUSEEVENT {
+                        cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                        dwFlags: TME_LEAVE,
+                        hwndTrack: janela,
+                        dwHoverTime: 0,
+                    };
+                    a.seguindo = unsafe { TrackMouseEvent(&mut t) } != 0;
+                }
+                let p = a.ponto(l);
+                a.apontar(janela, p);
+                Depois::Nada
+            }
+            WM_MOUSELEAVE => {
+                a.seguindo = false;
+                a.apontar(janela, Alvo::Nada);
+                Depois::Nada
+            }
+            WM_LBUTTONUP => {
+                let p = a.ponto(l);
+                a.clicar(janela, p)
+            }
+            WM_RBUTTONUP => a.voltar(janela),
+            WM_KEYDOWN => a.tecla(janela, w as u16),
+            WM_CHAR => {
+                a.letra(janela, w as u32);
+                Depois::Nada
+            }
+            WM_DROPFILES => {
+                let mut nome = [0u16; 1024];
+                let n = unsafe { DragQueryFileW(w as _, 0, nome.as_mut_ptr(), 1024) } as usize;
+                unsafe { DragFinish(w as _) };
+                let p = PathBuf::from(std::ffi::OsString::from_wide(&nome[..n.min(1024)]));
+                if a.copia.is_some() || n == 0 {
+                } else if p.is_dir() {
+                    a.recebe_pasta(janela, p);
+                } else {
+                    a.recebe_exe(janela, p);
+                }
+                Depois::Nada
+            }
+            WM_CLOSE if a.copia.is_none() => Depois::Fechar,
+            WM_CLOSE => Depois::Nada,
+            WM_ACTIVATE if w & 0xffff != 0 && a.copia.is_none() => {
+                a.ler_saves();
+                a.mexer(janela);
+                return None;
+            }
+            WM_SETCURSOR if l & 0xffff == HTCLIENT as isize => {
+                let mao = !matches!(a.alvo, Alvo::Nada);
+                unsafe { SetCursor(LoadCursorW(null_mut(), if mao { IDC_HAND } else { IDC_ARROW })) };
+                Depois::Nada
+            }
+            _ => return None,
+        })
+    });
+    unsafe {
+        match feito {
+            Some(Depois::Nada) => 0,
+            Some(Depois::Fechar) => {
+                DestroyWindow(janela);
+                0
+            }
+            Some(Depois::Lancar(i)) => {
+                lancar(janela, i);
+                0
+            }
+            Some(Depois::PedirExe) => {
+                pedir(janela, false);
+                0
+            }
+            Some(Depois::PedirPasta) => {
+                pedir(janela, true);
+                0
+            }
+            None if msg == WM_DESTROY => {
+                PostQuitMessage(0);
+                0
+            }
+            None => DefWindowProcW(janela, msg, w, l),
+        }
+    }
+}
+
+/// Mostra a janela de escolha e entrega o resultado à roda.
+fn pedir(janela: HWND, pasta: bool) {
+    let inicio = APP.with(|a| match a.borrow().as_ref().map(|a| &a.estado) {
+        Some(Estado::Editar(r)) if pasta && r.p.dados.is_some() => r.p.dados.clone(),
+        Some(Estado::Editar(r)) => r.p.exe.parent().map(Path::to_owned),
+        _ => None,
+    });
+    let titulo = if pasta { "Escolha a pasta dos saves" } else { "Escolha o programa que abre o jogo" };
+    let Some(p) = escolher::escolher(janela, titulo, pasta, inicio.as_deref()) else { return };
+    APP.with(|a| {
+        if let Some(a) = a.borrow_mut().as_mut() {
+            if pasta { a.recebe_pasta(janela, p) } else { a.recebe_exe(janela, p) }
+        }
+    });
+}
+
+unsafe fn lancar(janela: HWND, i: usize) {
+    let Some(exe) = APP.with(|a| a.borrow().as_ref().map(|a| a.projetos[i].exe.clone())) else { return };
+    let pasta = largo(exe.parent().unwrap_or(Path::new("")));
+    let r = unsafe { ShellExecuteW(janela, null(), largo(&exe).as_ptr(), null(), pasta.as_ptr(), SW_SHOWNORMAL) };
+    if r as isize > 32 {
+        unsafe { DestroyWindow(janela) };
+        return;
+    }
+    APP.with(|a| {
+        if let Some(a) = a.borrow_mut().as_mut() {
+            a.aviso("Não abriu", format!("O Windows não conseguiu abrir o {}.", a.projetos[i].nome), false);
+            a.mexer(janela);
+        }
+    });
+}
+
+fn main() {
+    unsafe {
+        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let classe = largo("HubGta6Roda");
+        let aberta = FindWindowW(classe.as_ptr(), null());
+        if !aberta.is_null() {
+            SetForegroundWindow(aberta);
+            return;
+        }
+        let Some(fontes) = fontes() else { return avisar("Não achei as fontes do Windows.") };
+        let pasta = std::env::current_exe().ok().and_then(|e| Some(e.parent()?.to_owned())).unwrap_or_default();
+        let projetos = saves::carregar(&pasta);
+
+        // No monitor em que o mouse está, no centro; encolhe se a tela for baixa.
+        let mut mouse = POINT { x: 0, y: 0 };
+        GetCursorPos(&mut mouse);
+        let monitor = MonitorFromPoint(mouse, MONITOR_DEFAULTTONEAREST);
+        let mut info: MONITORINFO = std::mem::zeroed();
+        info.cbSize = size_of::<MONITORINFO>() as u32;
+        GetMonitorInfoW(monitor, &mut info);
+        let (mut dpi, mut _y) = (96, 96);
+        GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut _y);
+        let area = info.rcWork;
+        let cabe = (area.right - area.left).min(area.bottom - area.top) as f32;
+        let lado = (LADO * dpi as f32 / 96.0).min(cabe).round().max(200.0);
+        let escala = lado / LADO;
+        let lado = lado as i32;
+
+        let modulo = GetModuleHandleW(null());
+        let mut cls: WNDCLASSW = std::mem::zeroed();
+        cls.lpfnWndProc = Some(janela_proc);
+        cls.hInstance = modulo;
+        cls.lpszClassName = classe.as_ptr();
+        cls.hIcon = LoadIconW(modulo, 1 as _);
+        RegisterClassW(&cls);
+        let (x, y) = ((area.left + area.right - lado) / 2, (area.top + area.bottom - lado) / 2);
+        let titulo = largo("Hub GTA 6");
+        let estilo = WS_EX_LAYERED | WS_EX_APPWINDOW;
+        let janela =
+            CreateWindowExW(estilo, classe.as_ptr(), titulo.as_ptr(), WS_POPUP, x, y, lado, lado, null_mut(), null_mut(), modulo, null());
+        let (Some((dc, _, bits)), Some(quadro)) = (imagem(lado), Pixmap::new(lado as u32, lado as u32)) else {
+            return avisar("Não consegui criar a janela.");
+        };
+        let mut anima = 1i32;
+        SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, (&raw mut anima).cast(), 0);
+        let tam = ((ICONE + 8.0) * escala).round() as i32;
+        let n = projetos.len();
+        let mut app = App {
+            icones: projetos.iter().map(|p| icone(&p.exe, tam)).collect(),
+            saves: vec![None; n],
+            realce: vec![0.0; n],
+            projetos,
+            estado: if n == 0 { Estado::Tutorial(0) } else { Estado::Abrir },
+            alvo: Alvo::Nada,
+            fontes,
+            pasta,
+            escala,
+            comeco: Instant::now(),
+            anima: anima != 0,
+            andando: false,
+            passo: Instant::now(),
+            seguindo: false,
+            copia: None,
+            quadro,
+            dc,
+            bits,
+        };
+        app.ler_saves();
+        app.comeco = Instant::now();
+        app.pintar(janela);
+        app.mexer(janela);
+        APP.with(|a| *a.borrow_mut() = Some(app));
+        DragAcceptFiles(janela, 1);
+        ShowWindow(janela, SW_SHOW);
+        SetForegroundWindow(janela);
+
+        let mut msg: MSG = std::mem::zeroed();
+        while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+}
