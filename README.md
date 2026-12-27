@@ -11,6 +11,7 @@ Uma roda de seleção para abrir os seus recomps no PC e levar o save de um para
 - **Abre o launcher** do projeto em que você clicar e se fecha.
 - **Mostra quem tem o save mais recente**, pela data do arquivo.
 - **Copia o save** de um projeto para outro. Antes, guarda o save do destino em `backups` e confere todos os arquivos. Se um dos dois jogos estiver aberto, não copia.
+- **Copia o save mais recente para todos** de uma vez: em "Copiar save", clique em "Mais recente para todos". Ele mostra de onde sai e para onde vai antes de copiar, faz o backup de cada um e pula quem já tem o mesmo save, quem está aberto e quem não tem pasta de saves. "Mais recente" é pela data, não pelo progresso no jogo.
 - **Adiciona projetos** pelo próprio app: escolha o `.exe` e ele procura a pasta de saves. Cabem até 8.
 
 ## Como usar
@@ -41,7 +42,7 @@ O programa sai em `target\release\hub-recomps.exe`. Para os testes, `cargo test`
 
 ## English
 
-A radial launcher for recomp projects on Windows. It opens each project's launcher, shows which one has the newest save, and copies saves between them, always backing up the destination first. The interface is in Portuguese.
+A radial launcher for recomp projects on Windows. It opens each project's launcher, shows which one has the newest save, and copies saves between them, one at a time or the newest one to all of them, always backing up the destination first. The interface is in Portuguese.
 
 **This project is 100% vibe coded:** all of the code was written by AI (Claude) from ideas and requests in conversation, with no line-by-line human review. Use it at your own risk and keep a copy of your saves.
 
