@@ -12,6 +12,7 @@ Uma roda de seleção para abrir os seus recomps no PC e levar o save de um para
 - **Mostra quem tem o save mais recente**, pela data do arquivo.
 - **Copia o save** de um projeto para outro. Antes, guarda o save do destino em `backups` e confere todos os arquivos. Se um dos dois jogos estiver aberto, não copia.
 - **Copia o save mais recente para todos** de uma vez: em "Copiar save", clique em "Mais recente para todos". Ele mostra de onde sai e para onde vai antes de copiar, faz o backup de cada um e pula quem já tem o mesmo save, quem está aberto e quem não tem pasta de saves. "Mais recente" é pela data, não pelo progresso no jogo.
+- **Tem sons** ao abrir, fechar, passar o mouse, abrir um projeto e copiar saves. São feitos pelo próprio programa. Para desligar: "Editar lista" e depois "Som: ligado".
 - **Adiciona projetos** pelo próprio app: escolha o `.exe` e ele procura a pasta de saves. Cabem até 8.
 
 ## Como usar
