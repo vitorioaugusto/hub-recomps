@@ -330,6 +330,39 @@ pub fn transferir(de: &Path, para: &Path, backup: &Path) -> Result<usize, String
     Ok(total)
 }
 
+/// A cópia do save mais recente para todos os outros: quem recebe e quem fica de fora.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Lote {
+    pub de: usize,
+    pub vai: Vec<usize>,
+    /// Quem não recebe, com o motivo.
+    pub fora: Vec<(usize, &'static str)>,
+}
+
+pub const IGUAL: &str = "já tem esse save";
+pub const ABERTO: &str = "está aberto";
+pub const SEM_PASTA: &str = "sem pasta de saves";
+
+/// Monta o lote a partir do save mais novo. Sem nenhum save, não há lote.
+pub fn lote(projetos: &[Projeto], saves: &[Option<Save>], aberto: &dyn Fn(&Projeto) -> bool) -> Option<Lote> {
+    let topo = saves.iter().flatten().map(|s| s.hora).max()?;
+    let de = saves.iter().position(|s| s.as_ref().is_some_and(|s| s.hora == topo))?;
+    let mut l = Lote { de, vai: vec![], fora: vec![] };
+    for (i, p) in projetos.iter().enumerate().filter(|(i, _)| *i != de) {
+        // Uma pasta que sumiu (projeto desinstalado, disco fora) não é recriada.
+        if !p.dados.as_ref().is_some_and(|d| d.is_dir()) {
+            l.fora.push((i, SEM_PASTA));
+        } else if saves[i].as_ref().is_some_and(|s| s.hora == topo) {
+            l.fora.push((i, IGUAL));
+        } else if aberto(p) {
+            l.fora.push((i, ABERTO));
+        } else {
+            l.vai.push(i);
+        }
+    }
+    Some(l)
+}
+
 /// O nome do programa do projeto que está aberto agora, se houver.
 /// `larp*` vale para todo nome que começa assim; launchers não contam.
 pub fn aberto(processos: &[String]) -> Option<String> {
@@ -519,6 +552,33 @@ mod testes {
         assert!(carregar(&r).is_empty());
         gravar(&r, &[p.clone(), sem.clone()]).unwrap();
         assert_eq!(carregar(&r), [p, sem]);
+        fs::remove_dir_all(r).unwrap();
+    }
+
+    #[test]
+    fn lote_leva_o_mais_novo_e_diz_quem_fica_de_fora() {
+        let r = pasta("lote");
+        let p = |nome: &str| Projeto { nome: nome.into(), exe: PathBuf::new(), dados: Some(r.join(nome)), processos: vec![] };
+        let mut ps: Vec<_> = ["velho", "novo", "igual", "aberto", "vazio", "sumiu", "solto"].map(p).into();
+        ps[6].dados = None;
+        save(&r.join("velho"), "SARC0001~x", 1, "velho");
+        save(&r.join("aberto"), "SARC0001~x", 1, "aberto");
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        save(&r.join("novo"), "SARC0002~x", 2, "novo");
+        transferir(&r.join("novo"), &r.join("igual"), &r.join("k0")).unwrap();
+        fs::create_dir_all(r.join("vazio")).unwrap();
+        let le = || ps.iter().map(|p| p.dados.as_deref().and_then(mais_novo)).collect::<Vec<_>>();
+        let l = lote(&ps, &le(), &|p| p.nome == "aberto").unwrap();
+        assert_eq!((l.de, l.vai.as_slice()), (1, &[0, 4][..]));
+        assert_eq!(l.fora, [(2, IGUAL), (3, ABERTO), (5, SEM_PASTA), (6, SEM_PASTA)]);
+        for i in l.vai {
+            transferir(&r.join("novo"), ps[i].dados.as_ref().unwrap(), &r.join(format!("k{i}"))).unwrap();
+        }
+        assert_eq!(fs::read_to_string(r.join("velho/storage/s")).unwrap(), "novo");
+        assert_eq!(fs::read_to_string(r.join("aberto/storage/s")).unwrap(), "aberto");
+        assert!(!r.join("sumiu").exists());
+        assert!(lote(&ps, &le(), &|_| false).unwrap().vai == [3]);
+        assert_eq!(lote(&ps, &vec![None; 7], &|_| false), None);
         fs::remove_dir_all(r).unwrap();
     }
 

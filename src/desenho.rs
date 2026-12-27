@@ -5,7 +5,7 @@ use std::f32::consts::{PI, TAU};
 use ab_glyph::{Font, FontVec, PxScale, ScaleFont, point};
 use tiny_skia::*;
 
-use crate::saves::{MAXIMO, Projeto, Save, duracao, quando};
+use crate::saves::{Lote, MAXIMO, Projeto, Save, duracao, quando};
 
 pub const LADO: f32 = 860.0;
 const C: f32 = LADO / 2.0;
@@ -28,6 +28,10 @@ pub enum Estado {
     Para(usize),
     Confirmar(usize, usize),
     Copiando(usize, usize),
+    /// Confirmar a cópia do save mais recente para todos.
+    Todos(Lote),
+    /// Copiando para todos; o número é quantos já acabaram.
+    CopiandoTodos(Lote, usize),
     Aviso { titulo: String, texto: String, bom: bool },
     /// Escolher qual projeto editar; o número é quantos há na lista.
     Lista(usize),
@@ -93,9 +97,12 @@ fn botoes(estado: &Estado) -> Vec<Botao> {
             b("Fechar", 66.0, 524.0, 96.0, false),
             b("Editar lista", -52.0, 524.0, 122.0, false),
         ],
-        Estado::De | Estado::Para(_) => vec![b("Cancelar", 0.0, 500.0, 130.0, false)],
-        Estado::Confirmar(..) => vec![b("Copiar", -72.0, 506.0, 132.0, true), b("Cancelar", 72.0, 506.0, 132.0, false)],
-        Estado::Copiando(..) => vec![],
+        Estado::De => vec![b("Mais recente para todos", 0.0, 466.0, 238.0, true), b("Cancelar", 0.0, 518.0, 130.0, false)],
+        Estado::Para(_) => vec![b("Cancelar", 0.0, 500.0, 130.0, false)],
+        Estado::Confirmar(..) | Estado::Todos(_) => {
+            vec![b("Copiar", -72.0, 506.0, 132.0, true), b("Cancelar", 72.0, 506.0, 132.0, false)]
+        }
+        Estado::Copiando(..) | Estado::CopiandoTodos(..) => vec![],
         Estado::Aviso { .. } => vec![b("OK", 0.0, 512.0, 120.0, true)],
         Estado::Tutorial(i) => vec![
             b(PAGINAS[*i].2, 0.0, 484.0, 172.0, true),
@@ -159,6 +166,21 @@ pub fn alvo(x: f32, y: f32, projetos: &[Projeto], saves: &[Option<Save>], estado
 pub fn mais_novos(saves: &[Option<Save>]) -> Vec<usize> {
     let topo = saves.iter().flatten().map(|s| s.hora).max();
     (0..saves.len()).filter(|i| topo.is_some() && saves[*i].as_ref().map(|s| s.hora) == topo).collect()
+}
+
+/// Junta nomes como numa frase: `A, B e C`.
+pub fn juntar(nomes: &[&str]) -> String {
+    match nomes {
+        [] => String::new(),
+        [so] => (*so).into(),
+        [antes @ .., fim] => format!("{} e {fim}", antes.join(", ")),
+    }
+}
+
+/// Quem fica de fora de um lote, com o motivo de cada um.
+pub fn de_fora(l: &Lote, projetos: &[Projeto]) -> String {
+    let cada: Vec<_> = l.fora.iter().map(|(i, m)| format!("{} ({m})", projetos[*i].nome)).collect();
+    juntar(&cada.iter().map(String::as_str).collect::<Vec<_>>())
 }
 
 struct Tela<'a> {
@@ -227,6 +249,29 @@ impl Tela<'_> {
             }
             x += f.h_advance(id);
         }
+    }
+
+    /// Como `paragrafo`, mas diminui a letra até caber na altura.
+    fn encaixar(&mut self, texto: &str, y: f32, tam: f32, max: f32, altura: f32, cor: Cor) {
+        let mut tam = tam;
+        while tam > 9.0 && self.linhas(texto, tam, max) as f32 * tam * 1.45 > altura {
+            tam -= 0.5;
+        }
+        self.paragrafo(texto, y, tam, max, cor);
+    }
+
+    fn linhas(&self, texto: &str, tam: f32, max: f32) -> usize {
+        let (mut linha, mut n) = (String::new(), 1);
+        for p in texto.split_whitespace() {
+            let junta = if linha.is_empty() { p.to_owned() } else { format!("{linha} {p}") };
+            if !linha.is_empty() && self.largura(&junta, tam, false) > max {
+                n += 1;
+                linha = p.to_owned();
+            } else {
+                linha = junta;
+            }
+        }
+        n
     }
 
     /// Texto em várias linhas; devolve onde a próxima linha ficaria.
@@ -317,6 +362,7 @@ pub fn desenhar(pm: &mut Pixmap, fontes: &Fontes, s: f32, c: &Cena) {
         let k = c.realce[i];
         let escolhida = matches!(c.estado, Estado::Para(a) | Estado::Confirmar(a, _) | Estado::Copiando(a, _) if *a == i)
             || matches!(c.estado, Estado::Confirmar(_, b) | Estado::Copiando(_, b) if *b == i)
+            || matches!(c.estado, Estado::Todos(l) | Estado::CopiandoTodos(l, _) if l.de == i || l.vai.contains(&i))
             || matches!(c.estado, Estado::Editar(r) if r.lugar == Some(i));
         let viva = escolhida || vale(i, c.projetos, c.saves, c.estado) || matches!(c.estado, Estado::Aviso { .. });
         let a = bruto * if viva { 1.0 } else { 0.32 };
@@ -456,10 +502,10 @@ fn miolo(t: &mut Tela, c: &Cena, novos: &[usize]) {
             }
         }
         Estado::De => {
-            t.texto("COPIAR SAVE", C, 350.0, 13.0, 200.0, true, CINZA, 1.0);
-            t.texto("De qual?", C, 394.0, 32.0, 320.0, true, BRANCO, 1.0);
+            t.texto("COPIAR SAVE", C, 338.0, 13.0, 200.0, true, CINZA, 1.0);
+            t.texto("De qual?", C, 382.0, 32.0, 320.0, true, BRANCO, 1.0);
             let dica = if let Alvo::Fatia(i) = c.alvo { format!("{}: {}", nome(i), hora(i)) } else { "Clique em quem tem o save".into() };
-            t.texto(&dica, C, 432.0, 16.0, 340.0, false, BRANCO, 1.0);
+            t.texto(&dica, C, 420.0, 16.0, 340.0, false, BRANCO, 1.0);
         }
         Estado::Para(de) => {
             t.texto(&format!("DE {}", nome(*de).to_uppercase()), C, 350.0, 13.0, 300.0, true, CINZA, 1.0);
@@ -495,9 +541,34 @@ fn miolo(t: &mut Tela, c: &Cena, novos: &[usize]) {
             t.texto("Copiando…", C, 412.0, 30.0, 320.0, true, BRANCO, 1.0);
             t.texto(&format!("{} para {}", nome(*de), nome(*para)), C, 450.0, 16.0, 340.0, false, CINZA, 1.0);
         }
+        Estado::Todos(l) => {
+            t.texto("COPIAR PARA TODOS", C, 286.0, 13.0, 220.0, true, CINZA, 1.0);
+            t.texto(nome(l.de), C, 318.0, 23.0, 280.0, true, BRANCO, 1.0);
+            t.texto(&format!("{}, o mais recente pela data", hora(l.de)), C, 342.0, 15.0, 320.0, false, MENTA, 1.0);
+            let mut seta = PathBuilder::new();
+            seta.move_to(C - 11.0, 355.0);
+            seta.line_to(C + 11.0, 355.0);
+            seta.line_to(C, 369.0);
+            seta.close();
+            if let Some(p) = seta.finish() {
+                t.quente(&p, 1.0);
+            }
+            let vai = juntar(&l.vai.iter().map(|i| nome(*i)).collect::<Vec<_>>());
+            t.encaixar(&vai, 395.0, 18.0, 350.0, 53.0, BRANCO);
+            if !l.fora.is_empty() {
+                t.encaixar(&format!("De fora: {}", de_fora(l, c.projetos)), 444.0, 13.5, 350.0, 40.0, CINZA);
+            }
+            t.texto("O atual de cada um vai para o backup antes", C, 490.0, 14.0, 340.0, false, CINZA, 1.0);
+        }
+        Estado::CopiandoTodos(l, feitos) => {
+            let agora = l.vai[(*feitos).min(l.vai.len() - 1)];
+            t.texto("Copiando…", C, 412.0, 30.0, 320.0, true, BRANCO, 1.0);
+            t.texto(&format!("{} para {}", nome(l.de), nome(agora)), C, 450.0, 16.0, 340.0, false, CINZA, 1.0);
+            t.texto(&format!("{} de {}", (feitos + 1).min(l.vai.len()), l.vai.len()), C, 478.0, 15.0, 340.0, true, MENTA, 1.0);
+        }
         Estado::Aviso { titulo, texto, bom } => {
             t.texto(titulo, C, 340.0, 25.0, 300.0, true, if *bom { MENTA } else { ALERTA }, 1.0);
-            t.paragrafo(texto, 378.0, 16.0, 310.0, BRANCO);
+            t.encaixar(texto, 378.0, 16.0, 330.0, 130.0, BRANCO);
         }
         Estado::Tutorial(i) => {
             for k in 0..PAGINAS.len() {
@@ -573,6 +644,10 @@ mod testes {
         assert_eq!(alvo(C, C - 300.0, &p, &s, &Estado::Para(0)), Alvo::Nada);
         assert_eq!(alvo(C, 500.0, &p, &s, &Estado::Abrir), Alvo::Botao(0));
         assert_eq!(alvo(C, C - 100.0, &p, &s, &Estado::Abrir), Alvo::Nada);
+        assert_eq!(alvo(C, 486.0, &p, &s, &Estado::De), Alvo::Botao(0));
+        assert_eq!(alvo(C, 540.0, &p, &s, &Estado::De), Alvo::Botao(1));
+        assert_eq!(juntar(&["A", "B", "C"]), "A, B e C");
+        assert_eq!(juntar(&["A"]), "A");
         assert_eq!(mais_novos(&s), [0]);
         assert!(mais_novos(&[None, None]).is_empty());
     }
@@ -598,12 +673,21 @@ mod testes {
             texto: "O Darner agora tem o save de hoje, 02:11. O antigo dele está em backups, na pasta do hub.".into(),
             bom: true,
         };
+        let l = Lote { de: 0, vai: vec![2, 3], fora: vec![(1, crate::saves::IGUAL), (4, crate::saves::SEM_PASTA)] };
+        let cheio = Lote { de: 0, vai: vec![1, 2, 3, 5, 6], fora: vec![(4, crate::saves::SEM_PASTA), (7, crate::saves::ABERTO)] };
+        let ok = crate::saldo(&p, &saves, &l, &[(2, Ok(3)), (3, Ok(3))]);
+        let ruim = crate::saldo(&p, &saves, &l, &[(2, Ok(3)), (3, Err("O destino está em uso e ficou como era. Acesso negado. (os error 5)".into()))]);
         type Foto<'a> = (&'a str, Estado, Alvo, f32, &'a [Option<Save>]);
         let oito: Vec<Projeto> = (0..8).map(|i| p[i % 5].clone()).collect();
         let ed = |lugar: Option<usize>, i: usize, recado: &str| {
             Estado::Editar(Box::new(Rascunho { lugar, p: p[i].clone(), save: saves[i].clone(), recado: recado.into() }))
         };
-        let telas: [Foto; 18] = [
+        let telas: [Foto; 23] = [
+            ("19-todos", Estado::Todos(l.clone()), Alvo::Botao(0), 1.0, &saves),
+            ("20-copiando-todos", Estado::CopiandoTodos(l, 1), Alvo::Nada, 1.0, &saves),
+            ("21-todos-ok", ok, Alvo::Nada, 1.0, &saves),
+            ("22-todos-erro", ruim, Alvo::Nada, 1.0, &saves),
+            ("23-todos-oito", Estado::Todos(cheio), Alvo::Nada, 1.0, &saves),
             ("16-tutorial", Estado::Tutorial(0), Alvo::Nada, 1.0, &[]),
             ("17-tutorial", Estado::Tutorial(1), Alvo::Nada, 1.0, &[]),
             ("18-tutorial", Estado::Tutorial(2), Alvo::Botao(0), 1.0, &[]),
@@ -624,7 +708,7 @@ mod testes {
             ("11-sem-save", Estado::Abrir, Alvo::Nada, 1.0, &sem),
         ];
         for (nome, estado, alvo, abertura, saves) in telas {
-            let (p, saves, icones): (&[Projeto], Vec<_>, Vec<_>) = if estado == Estado::Lista(8) {
+            let (p, saves, icones): (&[Projeto], Vec<_>, Vec<_>) = if estado == Estado::Lista(8) || nome.ends_with("oito") {
                 (&oito, (0..8).map(|i| saves[i % 5].clone()).collect(), (0..8).map(|i| icones[i % 5].clone()).collect())
             } else if saves.is_empty() {
                 (&[], vec![], vec![])

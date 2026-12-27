@@ -24,7 +24,7 @@ use windows_sys::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW,
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use desenho::{Alvo, Cena, Estado, Fontes, ICONE, LADO, Rascunho};
-use saves::{Projeto, Save};
+use saves::{Lote, Projeto, Save};
 
 const RELOGIO: usize = 1;
 const ABRE_MS: f32 = 420.0;
@@ -44,13 +44,23 @@ struct App {
     andando: bool,
     passo: Instant,
     seguindo: bool,
-    copia: Option<Receiver<Result<usize, String>>>,
+    copia: Option<Receiver<Noticia>>,
     quadro: Pixmap,
     dc: HDC,
     bits: *mut u8,
 }
 
 thread_local!(static APP: RefCell<Option<App>> = const { RefCell::new(None) });
+
+type Copiado = Result<usize, String>;
+
+/// O que a cópia, em outra linha de execução, conta para a janela.
+enum Noticia {
+    Um(Copiado),
+    /// No "para todos": quantos já acabaram.
+    Passo(usize),
+    Todos(Vec<(usize, Copiado)>),
+}
 
 /// O que fazer depois de soltar o `App`: estas chamadas do Windows voltam para a nossa janela.
 enum Depois {
@@ -118,6 +128,29 @@ fn icone(exe: &Path, lado: i32) -> Option<Pixmap> {
 
 fn avisar(texto: &str) {
     unsafe { MessageBoxW(null_mut(), largo(texto).as_ptr(), largo("Hub de Recomps").as_ptr(), MB_ICONWARNING) };
+}
+
+/// O aviso final do "para todos": quem recebeu, quem não e por quê.
+fn saldo(projetos: &[Projeto], saves: &[Option<Save>], l: &Lote, fim: &[(usize, Copiado)]) -> Estado {
+    let nome = |i: usize| projetos[i].nome.as_str();
+    let bons: Vec<&str> = fim.iter().filter(|(_, r)| r.is_ok()).map(|(i, _)| nome(*i)).collect();
+    let erros: Vec<String> = fim.iter().filter_map(|(i, r)| Some(format!("{}: {}", nome(*i), r.as_ref().err()?))).collect();
+    let mut partes = Vec::new();
+    if !bons.is_empty() {
+        let hora = saves[l.de].as_ref().map(|s| saves::quando(s.hora)).unwrap_or_default();
+        let (tem, antigo) = if bons.len() == 1 { ("tem", "O antigo está") } else { ("têm", "Os antigos estão") };
+        partes.push(format!("{} agora {tem} o save de {hora}. {antigo} em backups, na pasta do hub.", desenho::juntar(&bons)));
+    }
+    partes.extend(erros.iter().map(|e| format!("Não copiei para o {e}")));
+    if !l.fora.is_empty() {
+        partes.push(format!("De fora: {}.", desenho::de_fora(l, projetos)));
+    }
+    let titulo = match (bons.is_empty(), erros.is_empty()) {
+        (_, true) => "Save copiado",
+        (true, _) => "Não copiei",
+        _ => "Copiei só para alguns",
+    };
+    Estado::Aviso { titulo: titulo.into(), texto: partes.join(" "), bom: erros.is_empty() }
 }
 
 impl App {
@@ -270,9 +303,25 @@ impl App {
     fn relogio(&mut self, janela: HWND) {
         let dt = self.passo.elapsed().as_secs_f32();
         self.passo = Instant::now();
-        if let Some(fim) = self.copia.as_ref().and_then(|c| c.try_recv().ok()) {
-            self.copia = None;
-            self.terminou(fim);
+        while let Some(n) = self.copia.as_ref().and_then(|c| c.try_recv().ok()) {
+            match n {
+                Noticia::Passo(n) => {
+                    if let Estado::CopiandoTodos(_, feitos) = &mut self.estado {
+                        *feitos = n;
+                    }
+                }
+                Noticia::Um(fim) => {
+                    self.copia = None;
+                    self.terminou(fim);
+                }
+                Noticia::Todos(fim) => {
+                    self.copia = None;
+                    self.ler_saves();
+                    if let Estado::CopiandoTodos(l, _) = &self.estado {
+                        self.estado = saldo(&self.projetos, &self.saves, l, &fim);
+                    }
+                }
+            }
         }
         let mut parado = self.abertura() >= 1.0 && self.copia.is_none();
         for (i, r) in self.realce.iter_mut().enumerate() {
@@ -355,17 +404,78 @@ impl App {
                     self.ir(janela, lista);
                 }
             },
+            (Estado::De, Alvo::Botao(0)) => {
+                self.propor_todos();
+                self.mexer(janela);
+            }
+            (Estado::Todos(visto), Alvo::Botao(0)) => {
+                // Alguém pode ter jogado com esta tela aberta: se algo mudou, mostra de novo antes de copiar.
+                self.propor_todos();
+                if self.estado == Estado::Todos(visto.clone()) {
+                    self.copiar_todos(visto);
+                }
+                self.mexer(janela);
+            }
             (Estado::De, Alvo::Fatia(i)) => self.ir(janela, Estado::Para(i)),
             (Estado::Para(de), Alvo::Fatia(i)) => self.ir(janela, Estado::Confirmar(de, i)),
             (Estado::Confirmar(de, para), Alvo::Botao(0)) => {
                 self.copiar(de, para);
                 self.mexer(janela);
             }
-            (Estado::Copiando(..), _) => {}
+            (Estado::Copiando(..) | Estado::CopiandoTodos(..), _) => {}
             (_, Alvo::Botao(_)) => self.ir(janela, Estado::Abrir),
             _ => {}
         }
         Depois::Nada
+    }
+
+    /// Mostra o que o "para todos" faria agora, ou por que não há o que fazer.
+    fn propor_todos(&mut self) {
+        self.ler_saves();
+        let Some(l) = saves::lote(&self.projetos, &self.saves, &|p| saves::aberto(&p.processos).is_some()) else {
+            return self.aviso("Nenhum save ainda", "Não achei save em nenhum projeto da roda.".into(), false);
+        };
+        let p = &self.projetos[l.de];
+        if let Some(exe) = saves::aberto(&p.processos) {
+            let texto = format!("O {} tem o save mais recente e está aberto ({exe}). Copiar agora poderia estragar o save.", p.nome);
+            self.aviso("Feche o jogo primeiro", texto, false);
+        } else if l.vai.is_empty() {
+            let iguais = l.fora.iter().all(|(_, m)| *m == saves::IGUAL);
+            let texto = match (l.fora.is_empty(), iguais) {
+                (true, _) => format!("Só o {} está na roda.", p.nome),
+                (_, true) => "Todos já têm o save mais recente.".into(),
+                _ => format!("O mais recente é o do {}. De fora: {}.", p.nome, desenho::de_fora(&l, &self.projetos)),
+            };
+            self.aviso("Nada para copiar", texto, iguais);
+        } else {
+            self.estado = Estado::Todos(l);
+            self.alvo = Alvo::Nada;
+        }
+    }
+
+    fn copiar_todos(&mut self, l: Lote) {
+        let (projetos, backups, plano) = (self.projetos.clone(), self.pasta.join("backups"), l.clone());
+        let (manda, recebe) = channel();
+        std::thread::spawn(move || {
+            let mut fim = Vec::new();
+            for (n, i) in plano.vai.iter().copied().enumerate() {
+                let _ = manda.send(Noticia::Passo(n));
+                // Um erro num deles não impede os outros. O jogo pode ter sido aberto no meio do caminho.
+                let preso = [plano.de, i].into_iter().find(|j| saves::aberto(&projetos[*j].processos).is_some());
+                let r = match (preso, &projetos[plano.de].dados, &projetos[i].dados) {
+                    (Some(j), ..) => Err(format!("o {} foi aberto.", projetos[j].nome)),
+                    (_, Some(a), Some(b)) => {
+                        saves::transferir(a, b, &backups.join(format!("{} {}", saves::carimbo(), projetos[i].nome)))
+                    }
+                    _ => Err("sem pasta de saves.".into()),
+                };
+                fim.push((i, r));
+            }
+            manda.send(Noticia::Todos(fim))
+        });
+        self.copia = Some(recebe);
+        self.estado = Estado::CopiandoTodos(l, 0);
+        self.alvo = Alvo::Nada;
     }
 
     fn copiar(&mut self, de: usize, para: usize) {
@@ -378,13 +488,13 @@ impl App {
         let (Some(a), Some(b)) = (self.projetos[de].dados.clone(), self.projetos[para].dados.clone()) else { return };
         let backup = self.pasta.join("backups").join(format!("{} {}", saves::carimbo(), self.projetos[para].nome));
         let (manda, recebe) = channel();
-        std::thread::spawn(move || manda.send(saves::transferir(&a, &b, &backup)));
+        std::thread::spawn(move || manda.send(Noticia::Um(saves::transferir(&a, &b, &backup))));
         self.copia = Some(recebe);
         self.estado = Estado::Copiando(de, para);
         self.alvo = Alvo::Nada;
     }
 
-    fn terminou(&mut self, fim: Result<usize, String>) {
+    fn terminou(&mut self, fim: Copiado) {
         let Estado::Copiando(_, para) = self.estado else { return };
         self.ler_saves();
         match fim {
@@ -402,8 +512,8 @@ impl App {
         match self.estado {
             Estado::Abrir | Estado::Tutorial(0) => return Depois::Fechar,
             Estado::Tutorial(i) => self.ir(janela, Estado::Tutorial(i - 1)),
-            Estado::Copiando(..) => {}
-            Estado::Para(_) => self.ir(janela, Estado::De),
+            Estado::Copiando(..) | Estado::CopiandoTodos(..) => {}
+            Estado::Todos(_) | Estado::Para(_) => self.ir(janela, Estado::De),
             Estado::Confirmar(de, _) => self.ir(janela, Estado::Para(de)),
             Estado::Editar(_) => {
                 let lista = self.lista();
@@ -432,7 +542,7 @@ impl App {
             VK_SPACE if matches!(self.estado, Estado::Editar(_)) => {}
             VK_RETURN | VK_SPACE => {
                 let alvo = match (&self.estado, self.alvo) {
-                    (Estado::Confirmar(..) | Estado::Aviso { .. } | Estado::Editar(_) | Estado::Tutorial(_), Alvo::Nada) => Alvo::Botao(0),
+                    (Estado::Confirmar(..) | Estado::Todos(_) | Estado::Aviso { .. } | Estado::Editar(_) | Estado::Tutorial(_), Alvo::Nada) => Alvo::Botao(0),
                     (_, a) => a,
                 };
                 return self.clicar(janela, alvo);
