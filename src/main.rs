@@ -28,6 +28,7 @@ use saves::{Lote, Projeto, Save};
 
 const RELOGIO: usize = 1;
 const ABRE_MS: f32 = 420.0;
+const FECHA_MS: f32 = 240.0;
 
 struct App {
     projetos: Vec<Projeto>,
@@ -40,6 +41,8 @@ struct App {
     pasta: PathBuf,
     escala: f32,
     comeco: Instant,
+    /// Desde quando a roda está sumindo para fechar.
+    saindo: Option<Instant>,
     anima: bool,
     andando: bool,
     passo: Instant,
@@ -66,6 +69,8 @@ enum Noticia {
 enum Depois {
     Nada,
     Fechar,
+    /// A roda já sumiu: fecha a janela.
+    Destruir,
     Lancar(usize),
     PedirExe,
     PedirPasta,
@@ -261,6 +266,22 @@ impl App {
         if self.anima { (self.comeco.elapsed().as_secs_f32() * 1000.0 / ABRE_MS).min(1.0) } else { 1.0 }
     }
 
+    /// Quanto da roda ainda se vê, de 1 a 0 enquanto fecha.
+    fn visivel(&self) -> f32 {
+        let Some(s) = self.saindo else { return 1.0 };
+        let k = (s.elapsed().as_secs_f32() * 1000.0 / FECHA_MS).min(1.0);
+        1.0 - k * k * (3.0 - 2.0 * k)
+    }
+
+    /// Começa a sumir; o relógio fecha a janela no fim. Falso se é para fechar já.
+    fn sair(&mut self, janela: HWND) -> bool {
+        if self.anima && self.saindo.is_none() {
+            self.saindo = Some(Instant::now());
+            self.mexer(janela);
+        }
+        self.anima
+    }
+
     fn pintar(&mut self, janela: HWND) {
         let cena = Cena {
             projetos: &self.projetos,
@@ -284,7 +305,7 @@ impl App {
             let mistura = BLENDFUNCTION {
                 BlendOp: AC_SRC_OVER as u8,
                 BlendFlags: 0,
-                SourceConstantAlpha: 255,
+                SourceConstantAlpha: (self.visivel() * 255.0).round() as u8,
                 AlphaFormat: AC_SRC_ALPHA as u8,
             };
             UpdateLayeredWindow(janela, null_mut(), null(), &tam, self.dc, &zero, 0, &mistura, ULW_ALPHA);
@@ -300,7 +321,7 @@ impl App {
         }
     }
 
-    fn relogio(&mut self, janela: HWND) {
+    fn relogio(&mut self, janela: HWND) -> Depois {
         let dt = self.passo.elapsed().as_secs_f32();
         self.passo = Instant::now();
         while let Some(n) = self.copia.as_ref().and_then(|c| c.try_recv().ok()) {
@@ -333,10 +354,14 @@ impl App {
             }
         }
         self.pintar(janela);
+        if self.saindo.is_some() {
+            return if self.visivel() <= 0.0 { Depois::Destruir } else { Depois::Nada };
+        }
         if parado {
             self.andando = false;
             unsafe { KillTimer(janela, RELOGIO) };
         }
+        Depois::Nada
     }
 
     fn apontar(&mut self, janela: HWND, alvo: Alvo) {
@@ -564,10 +589,9 @@ unsafe extern "system" fn janela_proc(janela: HWND, msg: u32, w: WPARAM, l: LPAR
         let mut a = a.try_borrow_mut().ok()?;
         let a = a.as_mut()?;
         Some(match msg {
-            WM_TIMER => {
-                a.relogio(janela);
-                Depois::Nada
-            }
+            WM_TIMER => a.relogio(janela),
+            // Sumindo, a roda não obedece a mais nada.
+            WM_MOUSEMOVE | WM_LBUTTONUP | WM_RBUTTONUP | WM_KEYDOWN | WM_CHAR | WM_DROPFILES | WM_CLOSE if a.saindo.is_some() => Depois::Nada,
             WM_MOUSEMOVE => {
                 if !a.seguindo {
                     let mut t = TRACKMOUSEEVENT {
@@ -629,6 +653,10 @@ unsafe extern "system" fn janela_proc(janela: HWND, msg: u32, w: WPARAM, l: LPAR
         match feito {
             Some(Depois::Nada) => 0,
             Some(Depois::Fechar) => {
+                fechar(janela);
+                0
+            }
+            Some(Depois::Destruir) => {
                 DestroyWindow(janela);
                 0
             }
@@ -669,13 +697,19 @@ fn pedir(janela: HWND, pasta: bool) {
     });
 }
 
+/// Fecha com a roda sumindo aos poucos, ou de uma vez se as animações do Windows estão desligadas.
+fn fechar(janela: HWND) {
+    if !APP.with(|a| a.borrow_mut().as_mut().is_some_and(|a| a.sair(janela))) {
+        unsafe { DestroyWindow(janela) };
+    }
+}
+
 unsafe fn lancar(janela: HWND, i: usize) {
     let Some(exe) = APP.with(|a| a.borrow().as_ref().map(|a| a.projetos[i].exe.clone())) else { return };
     let pasta = largo(exe.parent().unwrap_or(Path::new("")));
     let r = unsafe { ShellExecuteW(janela, null(), largo(&exe).as_ptr(), null(), pasta.as_ptr(), SW_SHOWNORMAL) };
     if r as isize > 32 {
-        unsafe { DestroyWindow(janela) };
-        return;
+        return fechar(janela);
     }
     APP.with(|a| {
         if let Some(a) = a.borrow_mut().as_mut() {
@@ -743,6 +777,7 @@ fn main() {
             pasta,
             escala,
             comeco: Instant::now(),
+            saindo: None,
             anima: anima != 0,
             andando: false,
             passo: Instant::now(),
