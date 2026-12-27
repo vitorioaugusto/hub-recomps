@@ -33,8 +33,8 @@ pub enum Estado {
     /// Copiando para todos; o número é quantos já acabaram.
     CopiandoTodos(Lote, usize),
     Aviso { titulo: String, texto: String, bom: bool },
-    /// Escolher qual projeto editar; o número é quantos há na lista.
-    Lista(usize),
+    /// Escolher qual projeto editar: quantos há na lista e se o som está ligado.
+    Lista(usize, bool),
     Editar(Box<Rascunho>),
     /// Enquanto a lista está vazia: a página, de 0 a 2.
     Tutorial(usize),
@@ -108,8 +108,9 @@ fn botoes(estado: &Estado) -> Vec<Botao> {
             b(PAGINAS[*i].2, 0.0, 484.0, 172.0, true),
             b(if *i == 0 { "Fechar" } else { "Voltar" }, 0.0, 532.0, 110.0, false),
         ],
-        Estado::Lista(n) => {
-            let mut v = vec![b("Voltar", 0.0, 524.0, 110.0, false)];
+        Estado::Lista(n, som) => {
+            let som = if *som { "Som: ligado" } else { "Som: desligado" };
+            let mut v = vec![b("Voltar", -76.0, 524.0, 100.0, false), b(som, 52.0, 524.0, 150.0, false)];
             if *n < MAXIMO {
                 v.push(b("Adicionar novo", 0.0, 474.0, 176.0, true));
             }
@@ -139,7 +140,7 @@ fn botoes(estado: &Estado) -> Vec<Botao> {
 /// Se a fatia pode ser escolhida no estado atual.
 pub fn vale(i: usize, projetos: &[Projeto], saves: &[Option<Save>], estado: &Estado) -> bool {
     match estado {
-        Estado::Abrir | Estado::Lista(_) => true,
+        Estado::Abrir | Estado::Lista(..) => true,
         Estado::De => saves[i].is_some(),
         Estado::Para(de) => i != *de && projetos[i].dados.is_some(),
         _ => false,
@@ -579,7 +580,7 @@ fn miolo(t: &mut Tela, c: &Cena, novos: &[usize]) {
             t.texto(PAGINAS[*i].0, C, 352.0, 25.0, 326.0, true, BRANCO, 1.0);
             t.paragrafo(PAGINAS[*i].1, 390.0, 16.0, 330.0, BRANCO);
         }
-        Estado::Lista(n) => {
+        Estado::Lista(n, _) => {
             t.texto("EDITAR LISTA", C, 344.0, 13.0, 200.0, true, CINZA, 1.0);
             let titulo = if let Alvo::Fatia(i) = c.alvo { nome(i) } else { "Qual você quer mudar?" };
             t.texto(titulo, C, 384.0, 26.0, 320.0, true, BRANCO, 1.0);
@@ -691,10 +692,10 @@ mod testes {
             ("16-tutorial", Estado::Tutorial(0), Alvo::Nada, 1.0, &[]),
             ("17-tutorial", Estado::Tutorial(1), Alvo::Nada, 1.0, &[]),
             ("18-tutorial", Estado::Tutorial(2), Alvo::Botao(0), 1.0, &[]),
-            ("12-lista", Estado::Lista(5), Alvo::Fatia(3), 1.0, &saves),
+            ("12-lista", Estado::Lista(5, true), Alvo::Fatia(3), 1.0, &saves),
             ("13-editar", ed(Some(1), 1, ""), Alvo::Botao(3), 1.0, &saves),
             ("14-novo", ed(None, 4, "Não achei saves do jogo nessa pasta"), Alvo::Nada, 1.0, &saves),
-            ("15-oito", Estado::Lista(8), Alvo::Nada, 1.0, &saves),
+            ("15-oito", Estado::Lista(8, false), Alvo::Botao(1), 1.0, &saves),
             ("1-abrindo", Estado::Abrir, Alvo::Nada, 0.4, &saves),
             ("2-parada", Estado::Abrir, Alvo::Nada, 1.0, &saves),
             ("3-fatia", Estado::Abrir, Alvo::Fatia(2), 1.0, &saves),
@@ -708,7 +709,7 @@ mod testes {
             ("11-sem-save", Estado::Abrir, Alvo::Nada, 1.0, &sem),
         ];
         for (nome, estado, alvo, abertura, saves) in telas {
-            let (p, saves, icones): (&[Projeto], Vec<_>, Vec<_>) = if estado == Estado::Lista(8) || nome.ends_with("oito") {
+            let (p, saves, icones): (&[Projeto], Vec<_>, Vec<_>) = if nome.ends_with("oito") {
                 (&oito, (0..8).map(|i| saves[i % 5].clone()).collect(), (0..8).map(|i| icones[i % 5].clone()).collect())
             } else if saves.is_empty() {
                 (&[], vec![], vec![])

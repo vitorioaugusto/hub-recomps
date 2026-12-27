@@ -4,6 +4,7 @@
 mod desenho;
 mod escolher;
 mod saves;
+mod som;
 
 use std::cell::RefCell;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
@@ -25,6 +26,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use desenho::{Alvo, Cena, Estado, Fontes, ICONE, LADO, Rascunho};
 use saves::{Lote, Projeto, Save};
+use som::{Som, Tipo};
 
 const RELOGIO: usize = 1;
 const ABRE_MS: f32 = 420.0;
@@ -48,6 +50,7 @@ struct App {
     passo: Instant,
     seguindo: bool,
     copia: Option<Receiver<Noticia>>,
+    som: Som,
     quadro: Pixmap,
     dc: HDC,
     bits: *mut u8,
@@ -173,7 +176,7 @@ impl App {
     }
 
     fn lista(&self) -> Estado {
-        Estado::Lista(self.projetos.len())
+        Estado::Lista(self.projetos.len(), self.som.ligado)
     }
 
     fn editar(&mut self, janela: HWND, lugar: Option<usize>, p: Projeto) {
@@ -189,11 +192,13 @@ impl App {
             r.p.processos = saves::jogos_de(&exe);
             r.p.exe = exe;
             r.recado.clear();
+            self.som.tocar(Tipo::Clique);
         } else if self.projetos.len() >= saves::MAXIMO {
             self.aviso("A roda está cheia", "Cabem 8 projetos. Tire um da lista para pôr outro.".into(), false);
         } else {
             let p = saves::projeto_de(&exe, &self.projetos);
             self.editar(janela, None, p);
+            self.som.tocar(Tipo::Clique);
         }
         self.mexer(janela);
     }
@@ -205,8 +210,12 @@ impl App {
                 r.save = saves::mais_novo(&d);
                 r.p.dados = Some(d);
                 r.recado.clear();
+                self.som.tocar(Tipo::Save);
             }
-            None => r.recado = "Não achei saves do jogo nessa pasta".into(),
+            None => {
+                r.recado = "Não achei saves do jogo nessa pasta".into();
+                self.som.tocar(Tipo::Erro);
+            }
         }
         self.mexer(janela);
     }
@@ -224,8 +233,9 @@ impl App {
                 Some(i) => nova[i] = r.p.clone(),
                 None => nova.push(r.p.clone()),
             }
-            match saves::gravar(&self.pasta, &nova) {
+            match saves::gravar(&self.pasta, &nova, self.som.ligado) {
                 Ok(()) => {
+                    self.som.tocar(Tipo::Pronto);
                     self.projetos = nova;
                     self.remontar();
                     return self.ir(janela, Estado::Abrir);
@@ -233,13 +243,14 @@ impl App {
                 Err(e) => r.recado = format!("Não gravei: {e}"),
             }
         }
+        self.som.tocar(Tipo::Erro);
         self.ir(janela, Estado::Editar(Box::new(r)));
     }
 
     fn tirar(&mut self, janela: HWND, i: usize) {
         let mut nova = self.projetos.clone();
         let p = nova.remove(i);
-        match saves::gravar(&self.pasta, &nova) {
+        match saves::gravar(&self.pasta, &nova, self.som.ligado) {
             Ok(()) => {
                 self.projetos = nova;
                 self.remontar();
@@ -248,6 +259,18 @@ impl App {
             Err(e) => self.aviso("Não gravei a lista", e.to_string(), false),
         }
         self.mexer(janela);
+    }
+
+    /// Liga ou desliga os sons e guarda a escolha.
+    fn trocar_som(&mut self, janela: HWND) {
+        self.som.ligado = !self.som.ligado;
+        if let Err(e) = saves::gravar(&self.pasta, &self.projetos, self.som.ligado) {
+            self.aviso("Não gravei a escolha", e.to_string(), false);
+            return self.mexer(janela);
+        }
+        let (lista, alvo) = (self.lista(), self.alvo);
+        self.ir(janela, lista);
+        self.alvo = alvo;
     }
 
     /// Letras digitadas entram no nome do projeto em edição.
@@ -274,7 +297,8 @@ impl App {
     }
 
     /// Começa a sumir; o relógio fecha a janela no fim. Falso se é para fechar já.
-    fn sair(&mut self, janela: HWND) -> bool {
+    fn sair(&mut self, janela: HWND, som: Tipo) -> bool {
+        self.som.tocar(som);
         if self.anima && self.saindo.is_none() {
             self.saindo = Some(Instant::now());
             self.mexer(janela);
@@ -340,6 +364,8 @@ impl App {
                     self.ler_saves();
                     if let Estado::CopiandoTodos(l, _) = &self.estado {
                         self.estado = saldo(&self.projetos, &self.saves, l, &fim);
+                        let bom = matches!(self.estado, Estado::Aviso { bom: true, .. });
+                        self.som.tocar(if bom { Tipo::Pronto } else { Tipo::Erro });
                     }
                 }
             }
@@ -367,24 +393,49 @@ impl App {
     fn apontar(&mut self, janela: HWND, alvo: Alvo) {
         if self.alvo != alvo {
             self.alvo = alvo;
+            if alvo != Alvo::Nada {
+                self.som.tocar(Tipo::Passar);
+            }
             self.mexer(janela);
         }
     }
 
     fn ir(&mut self, janela: HWND, estado: Estado) {
         // Sem nenhum projeto não há o que abrir nem editar: volta para a página de adicionar.
-        let vazia = self.projetos.is_empty() && matches!(estado, Estado::Abrir | Estado::Lista(_));
+        let vazia = self.projetos.is_empty() && matches!(estado, Estado::Abrir | Estado::Lista(..));
         self.estado = if vazia { Estado::Tutorial(2) } else { estado };
         self.alvo = Alvo::Nada;
         self.mexer(janela);
     }
 
     fn aviso(&mut self, titulo: &str, texto: String, bom: bool) {
+        self.som.tocar(if bom { Tipo::Pronto } else { Tipo::Erro });
         self.estado = Estado::Aviso { titulo: titulo.into(), texto, bom };
         self.alvo = Alvo::Nada;
     }
 
+    /// Faz o que o clique pede e toca o som dele, se a própria ação não tocou outro.
     fn clicar(&mut self, janela: HWND, alvo: Alvo) -> Depois {
+        let antes = self.som.pedidos;
+        let depois = self.agir(janela, alvo);
+        if alvo != Alvo::Nada && self.som.pedidos == antes && !matches!(depois, Depois::Fechar | Depois::Lancar(_)) {
+            let save = matches!(self.estado, Estado::De | Estado::Para(_) | Estado::Confirmar(..) | Estado::Todos(_))
+                || matches!(self.estado, Estado::Copiando(..) | Estado::CopiandoTodos(..));
+            self.som.tocar(if save { Tipo::Save } else { Tipo::Clique });
+        }
+        depois
+    }
+
+    /// Volta uma tela, pelo Esc ou pelo botão direito.
+    fn recuar(&mut self, janela: HWND) -> Depois {
+        let depois = self.voltar(janela);
+        if self.copia.is_none() && !matches!(depois, Depois::Fechar) {
+            self.som.tocar(Tipo::Voltar);
+        }
+        depois
+    }
+
+    fn agir(&mut self, janela: HWND, alvo: Alvo) -> Depois {
         match (self.estado.clone(), alvo) {
             (Estado::Abrir, Alvo::Fatia(i)) => {
                 let outro = (0..self.projetos.len())
@@ -414,11 +465,12 @@ impl App {
             (Estado::Tutorial(2), Alvo::Botao(0)) => return Depois::PedirExe,
             (Estado::Tutorial(i), Alvo::Botao(0)) => self.ir(janela, Estado::Tutorial(i + 1)),
             (Estado::Tutorial(_), Alvo::Botao(_)) => return self.voltar(janela),
-            (Estado::Lista(_), Alvo::Fatia(i)) => {
+            (Estado::Lista(..), Alvo::Fatia(i)) => {
                 let p = self.projetos[i].clone();
                 self.editar(janela, Some(i), p);
             }
-            (Estado::Lista(_), Alvo::Botao(1)) => return Depois::PedirExe,
+            (Estado::Lista(..), Alvo::Botao(1)) => self.trocar_som(janela),
+            (Estado::Lista(..), Alvo::Botao(2)) => return Depois::PedirExe,
             (Estado::Editar(r), Alvo::Botao(b)) => match (b, r.lugar) {
                 (0, _) => self.salvar(janela, *r),
                 (2, _) => return Depois::PedirExe,
@@ -552,7 +604,7 @@ impl App {
     fn tecla(&mut self, janela: HWND, tecla: u16) -> Depois {
         let n = self.projetos.len();
         match tecla {
-            VK_ESCAPE => return self.voltar(janela),
+            VK_ESCAPE => return self.recuar(janela),
             VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN if n > 0 => {
                 let frente = matches!(tecla, VK_RIGHT | VK_DOWN);
                 let mut i = if let Alvo::Fatia(i) = self.alvo { i } else if frente { n - 1 } else { 1 % n };
@@ -615,7 +667,7 @@ unsafe extern "system" fn janela_proc(janela: HWND, msg: u32, w: WPARAM, l: LPAR
                 let p = a.ponto(l);
                 a.clicar(janela, p)
             }
-            WM_RBUTTONUP => a.voltar(janela),
+            WM_RBUTTONUP => a.recuar(janela),
             WM_KEYDOWN => a.tecla(janela, w as u16),
             WM_CHAR => {
                 a.letra(janela, w as u32);
@@ -653,7 +705,7 @@ unsafe extern "system" fn janela_proc(janela: HWND, msg: u32, w: WPARAM, l: LPAR
         match feito {
             Some(Depois::Nada) => 0,
             Some(Depois::Fechar) => {
-                fechar(janela);
+                fechar(janela, Tipo::Fechar);
                 0
             }
             Some(Depois::Destruir) => {
@@ -698,8 +750,8 @@ fn pedir(janela: HWND, pasta: bool) {
 }
 
 /// Fecha com a roda sumindo aos poucos, ou de uma vez se as animações do Windows estão desligadas.
-fn fechar(janela: HWND) {
-    if !APP.with(|a| a.borrow_mut().as_mut().is_some_and(|a| a.sair(janela))) {
+fn fechar(janela: HWND, som: Tipo) {
+    if !APP.with(|a| a.borrow_mut().as_mut().is_some_and(|a| a.sair(janela, som))) {
         unsafe { DestroyWindow(janela) };
     }
 }
@@ -709,7 +761,7 @@ unsafe fn lancar(janela: HWND, i: usize) {
     let pasta = largo(exe.parent().unwrap_or(Path::new("")));
     let r = unsafe { ShellExecuteW(janela, null(), largo(&exe).as_ptr(), null(), pasta.as_ptr(), SW_SHOWNORMAL) };
     if r as isize > 32 {
-        return fechar(janela);
+        return fechar(janela, Tipo::Entrar);
     }
     APP.with(|a| {
         if let Some(a) = a.borrow_mut().as_mut() {
@@ -731,6 +783,7 @@ fn main() {
         let Some(fontes) = fontes() else { return avisar("Não achei as fontes do Windows.") };
         let pasta = std::env::current_exe().ok().and_then(|e| Some(e.parent()?.to_owned())).unwrap_or_default();
         let projetos = saves::carregar(&pasta);
+        let som = Som::novo(saves::som_ligado(&pasta));
 
         // No monitor em que o mouse está, no centro; encolhe se a tela for baixa.
         let mut mouse = POINT { x: 0, y: 0 };
@@ -783,6 +836,7 @@ fn main() {
             passo: Instant::now(),
             seguindo: false,
             copia: None,
+            som,
             quadro,
             dc,
             bits,
@@ -791,6 +845,7 @@ fn main() {
         app.comeco = Instant::now();
         app.pintar(janela);
         app.mexer(janela);
+        app.som.tocar(Tipo::Abrir);
         APP.with(|a| *a.borrow_mut() = Some(app));
         DragAcceptFiles(janela, 1);
         ShowWindow(janela, SW_SHOW);
@@ -800,6 +855,9 @@ fn main() {
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
+        }
+        if let Some(a) = APP.with(|a| a.borrow_mut().take()) {
+            a.som.terminar();
         }
     }
 }

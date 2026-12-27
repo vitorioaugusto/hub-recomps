@@ -40,6 +40,13 @@ pub fn carregar(pasta: &Path) -> Vec<Projeto> {
     ler_ini(&fs::read_to_string(pasta.join("hub.ini")).unwrap_or_default())
 }
 
+/// Os sons ficam ligados, a não ser que haja `som = nao` antes do primeiro projeto.
+pub fn som_ligado(pasta: &Path) -> bool {
+    let texto = fs::read_to_string(pasta.join("hub.ini")).unwrap_or_default();
+    let mut antes = texto.trim_start_matches('\u{feff}').lines().map(str::trim).take_while(|l| !l.starts_with('['));
+    !antes.any(|l| l.split_once('=').is_some_and(|(c, v)| c.trim() == "som" && ["nao", "não"].contains(&v.trim().to_lowercase().as_str())))
+}
+
 pub fn ler_ini(texto: &str) -> Vec<Projeto> {
     let mut lista: Vec<Projeto> = Vec::new();
     for linha in texto.trim_start_matches('\u{feff}').lines().map(str::trim) {
@@ -77,8 +84,9 @@ fn expandir(texto: &str) -> String {
 }
 
 /// Grava a lista no `hub.ini`, inteira ou nada.
-pub fn gravar(pasta: &Path, lista: &[Projeto]) -> io::Result<()> {
+pub fn gravar(pasta: &Path, lista: &[Projeto], som: bool) -> io::Result<()> {
     let mut t = String::from("; Lista do Hub de Recomps. Dá para mudar tudo pelo botão \"Editar lista\" do próprio hub.\n");
+    t += if som { "\nsom = sim\n" } else { "\nsom = nao\n" };
     for p in lista {
         let dados = p.dados.as_ref().map(|d| d.display().to_string()).unwrap_or_default();
         t += &format!("\n[{}]\nabrir = {}\nsaves = {dados}\njogo = {}\n", p.nome, p.exe.display(), p.processos.join(", "));
@@ -550,7 +558,11 @@ mod testes {
         assert_eq!(dados_de(&r.join("bin")), None);
         let sem = Projeto { nome: "Só abre".into(), dados: None, ..p.clone() };
         assert!(carregar(&r).is_empty());
-        gravar(&r, &[p.clone(), sem.clone()]).unwrap();
+        assert!(som_ligado(&r));
+        gravar(&r, &[p.clone(), sem.clone()], false).unwrap();
+        assert!(!som_ligado(&r));
+        gravar(&r, &[p.clone(), sem.clone()], true).unwrap();
+        assert!(som_ligado(&r));
         assert_eq!(carregar(&r), [p, sem]);
         fs::remove_dir_all(r).unwrap();
     }
